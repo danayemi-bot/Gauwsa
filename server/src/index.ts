@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { v2 as cloudinary } from 'cloudinary';
 
 const app = express();
-const PORT = Number(process.env.PORT || 3000);
+const PORT = 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'gauwsa-dev-secret-change-in-production';
 if (!process.env.JWT_SECRET) {
   console.warn('[AI Studio] JWT_SECRET not set — using fallback dev secret');

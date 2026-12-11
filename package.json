@@ -7,7 +7,7 @@
     "server"
   ],
   "scripts": {
-    "dev": "npm run build:client && npm --workspace=server run start",
+    "dev": "npm --workspace=client run dev",
     "start": "npm --workspace=server run start",
     "build:client": "npm --workspace=client run build",
     "build:server": "npm --workspace=server run build",
