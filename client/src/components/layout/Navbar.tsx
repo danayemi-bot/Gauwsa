@@ -2,6 +2,7 @@ import { useContext } from 'react';
 import { AuthContext } from '../../context/AuthContext';
 import { Link } from 'react-router-dom';
 import gauwsaLogo from '../../assets/gauwsaLogo.png'
+import ThemeToggle from '../ThemeToggle';
 
 interface NavbarProps {
   onMenuToggle: () => void;
@@ -9,7 +10,7 @@ interface NavbarProps {
 }
 
 export default function Navbar({ onMenuToggle, menuOpen }: NavbarProps) {
-  const { user, logout } = useContext(AuthContext)!;
+  const { user, clearStudent } = useContext(AuthContext)!;
 
   return (
     <nav className="sticky top-0 z-50 flex items-center justify-between border-b border-blue-100 bg-white px-3 py-2 sm:px-6 sm:py-3 shadow-md">
@@ -41,13 +42,20 @@ export default function Navbar({ onMenuToggle, menuOpen }: NavbarProps) {
         </button>
       </div>
 
-      <div className="flex items-center gap-2 sm:gap-4">
-        <span className="hidden md:inline text-gray-700 font-medium">{user?.role || 'STUDENT'}</span>
+      <div className="flex items-center gap-2 sm:gap-3">
+        <ThemeToggle />
+        <span className="text-xs sm:text-base text-blue-700 font-semibold truncate max-w-[90px] sm:max-w-none">
+          @{user?.username}
+        </span>
+        <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-bold tracking-wide text-slate-700">
+          {user?.role || 'STUDENT'}
+        </span>
         <button
-          onClick={logout}
-          className="text-sm bg-red-50 text-red-600 px-3 py-2 rounded-lg hover:bg-red-100 transition font-semibold"
+          type="button"
+          onClick={clearStudent}
+          className="text-sm bg-blue-50 text-blue-700 px-3 py-2 rounded-lg hover:bg-blue-100 transition font-semibold"
         >
-          Logout
+          Change Name
         </button>
       </div>
     </nav>

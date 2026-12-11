@@ -13,7 +13,25 @@ import {
 } from 'firebase/firestore';
 import toast from 'react-hot-toast';
 import { AuthContext } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+
+const LOCAL_PHONE_KEY_PREFIX = 'gauwsa_member_phone_';
+
+function getLocalPhone(memberId: string): string {
+  try {
+    return window.localStorage.getItem(`${LOCAL_PHONE_KEY_PREFIX}${memberId}`) || 'Private';
+  } catch {
+    return 'Private';
+  }
+}
+
+function setLocalPhone(memberId: string, phoneNo: string) {
+  try {
+    window.localStorage.setItem(`${LOCAL_PHONE_KEY_PREFIX}${memberId}`, phoneNo);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 interface Member {
   id: string;
@@ -49,11 +67,12 @@ export default function Members() {
     }
 
     const isAdmin = user?.role === 'ADMIN';
+    const hasFirebaseSession = Boolean(auth.currentUser);
     const items = await Promise.all(
       snap.docs.map(async (d) => {
         const data = d.data();
         let phoneNo = 'Private';
-        if (isAdmin || d.id === user?.id) {
+        if (hasFirebaseSession && (isAdmin || d.id === auth.currentUser?.uid)) {
           try {
             const contactSnap = await getDoc(doc(db, 'members', d.id, 'private', 'contact'));
             if (contactSnap.exists()) {
@@ -62,6 +81,8 @@ export default function Members() {
           } catch {
             phoneNo = 'Private';
           }
+        } else if (d.id === user?.id) {
+          phoneNo = getLocalPhone(d.id);
         }
         return {
           id: d.id,
@@ -115,32 +136,39 @@ export default function Members() {
     }
 
     try {
+      const hasFirebaseSession = Boolean(auth.currentUser);
       if (editingMember) {
         const memberPath = `members/${editingMember.id}`;
+        const isMe = editingMember.userId === user.id;
         try {
           await updateDoc(doc(db, 'members', editingMember.id), {
+            name: (isMe ? user.name : editingMember.user.name).slice(0, 100),
             regNo,
             course,
-            ...(user.role === 'ADMIN' ? { role: formData.role } : {}),
+            ...(user.role === 'ADMIN' ? { role: formData.role, updatedBy: user.id } : {}),
             updatedAt: serverTimestamp(),
           });
         } catch (error) {
           handleFirestoreError(error, OperationType.UPDATE, memberPath);
         }
 
-        const contactPath = `members/${editingMember.id}/private/contact`;
-        try {
-          await setDoc(
-            doc(db, 'members', editingMember.id, 'private', 'contact'),
-            {
-              userId: editingMember.userId,
-              phoneNo,
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true },
-          );
-        } catch (error) {
-          handleFirestoreError(error, OperationType.WRITE, contactPath);
+        if (hasFirebaseSession) {
+          const contactPath = `members/${editingMember.id}/private/contact`;
+          try {
+            await setDoc(
+              doc(db, 'members', editingMember.id, 'private', 'contact'),
+              {
+                userId: editingMember.userId,
+                phoneNo,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true },
+            );
+          } catch (error) {
+            handleFirestoreError(error, OperationType.WRITE, contactPath);
+          }
+        } else {
+          setLocalPhone(editingMember.id, phoneNo);
         }
 
         toast.success('Profile updated!');
@@ -161,15 +189,19 @@ export default function Members() {
           handleFirestoreError(error, OperationType.CREATE, memberPath);
         }
 
-        const contactPath = `members/${user.id}/private/contact`;
-        try {
-          await setDoc(doc(db, 'members', user.id, 'private', 'contact'), {
-            userId: user.id,
-            phoneNo,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, contactPath);
+        if (hasFirebaseSession) {
+          const contactPath = `members/${user.id}/private/contact`;
+          try {
+            await setDoc(doc(db, 'members', user.id, 'private', 'contact'), {
+              userId: user.id,
+              phoneNo,
+              updatedAt: serverTimestamp(),
+            });
+          } catch (error) {
+            handleFirestoreError(error, OperationType.CREATE, contactPath);
+          }
+        } else {
+          setLocalPhone(user.id, phoneNo);
         }
 
         toast.success('Profile added to the list!');

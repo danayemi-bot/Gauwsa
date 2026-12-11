@@ -98,6 +98,12 @@
           "enum": ["community"],
           "maxLength": 20
         },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -270,6 +276,12 @@
         "worstMoment": { "type": "string", "maxLength": 2000 },
         "mostChaotic": { "type": "string", "maxLength": 200 },
         "treasurersNightmare": { "type": "string", "maxLength": 200 },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["updatedAt"]

@@ -12,9 +12,9 @@ export default function ProtectedRoute(){
       </div>
     );
     }
-    //If no user is logged in , redirect to the login page 
+    // If no student details are entered yet, redirect to the student entry screen
     if(!user){
-        return <Navigate to="/login" replace />;
+        return <Navigate to="/" replace />;
     }
     // If user exists render the child routes, (Dashboard)
     return <Outlet />

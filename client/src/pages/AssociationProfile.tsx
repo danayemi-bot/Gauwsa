@@ -131,6 +131,7 @@ export default function AssociationProfile() {
     try {
       await setDoc(doc(db, 'associationProfile', 'main-profile'), {
         ...payload,
+        ...(user?.id ? { updatedBy: user.id } : {}),
         updatedAt: serverTimestamp(),
       });
       setProfile(payload);

@@ -1,258 +1,179 @@
-import { createContext, useState, useEffect, useRef, type ReactNode } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  sendPasswordResetEmail,
-  updateProfile,
-  signOut,
-  type User as FirebaseUser,
-} from 'firebase/auth';
-import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
-import {
-  auth,
-  db,
-  googleProvider,
-  BOOTSTRAP_ADMIN_EMAIL,
-  handleFirestoreError,
-  OperationType,
-} from '../lib/firebase';
+import { createContext, useState, useEffect, type ReactNode } from 'react';
+import { doc, getDoc, setDoc, updateDoc, onSnapshot, serverTimestamp } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 
 export interface User {
   id: string;
   name: string;
   username: string;
-  email: string;
-  role: string;
+  role: 'STUDENT' | 'ADMIN';
 }
 
 interface AuthContextType {
   user: User | null;
-  token: string | null;
-  login: (token: string, user: User) => void;
-  loginWithGoogle: () => Promise<User>;
-  loginWithEmail: (email: string, password: string) => Promise<User>;
-  registerWithEmail: (params: {
-    email: string;
-    username: string;
-    name: string;
-    password: string;
-  }) => Promise<{ verified: boolean }>;
-  sendResetEmail: (email: string) => Promise<void>;
-  logout: () => Promise<void>;
+  enterPortal: (name: string, username: string) => Promise<User>;
+  clearStudent: () => void;
   isLoading: boolean;
+}
+
+const STORAGE_KEY = 'gauwsa_student_profile';
+
+function generateStudentId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `stu_${crypto.randomUUID().replace(/-/g, '')}`;
+  }
+  return `stu_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function saveStoredStudent(profile: User) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    // Ignore storage quota issues and keep in memory
+  }
+}
+
+function readStoredStudent(): User | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<User>;
+    if (
+      typeof parsed.id === 'string' &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(parsed.id) &&
+      typeof parsed.name === 'string' &&
+      parsed.name.trim().length >= 1 &&
+      typeof parsed.username === 'string' &&
+      parsed.username.trim().length >= 1
+    ) {
+      return {
+        id: parsed.id,
+        name: parsed.name.trim().slice(0, 100),
+        username: parsed.username.trim().slice(0, 50),
+        role: parsed.role === 'ADMIN' ? 'ADMIN' : 'STUDENT',
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 // eslint-disable-next-line react-refresh/only-export-components
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-function sanitizeUsername(raw: string): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 45);
-  return cleaned.length >= 2 ? cleaned : `member_${Date.now().toString(36).slice(-4)}`;
-}
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<User | null>(() => readStoredStudent());
+  const userId = user?.id ?? null;
 
-const syncInFlight = new Map<string, Promise<User>>();
+  useEffect(() => {
+    if (!userId) return;
 
-function syncUserProfile(
-  fbUser: FirebaseUser,
-  overrideName?: string,
-  overrideUsername?: string,
-): Promise<User> {
-  const existingPromise = syncInFlight.get(fbUser.uid);
-  if (existingPromise) {
-    return existingPromise;
-  }
+    const userRef = doc(db, 'users', userId);
+    const unsubscribe = onSnapshot(
+      userRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data();
+        const remoteRole: 'STUDENT' | 'ADMIN' = data.role === 'ADMIN' ? 'ADMIN' : 'STUDENT';
+        const remoteName = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : null;
+        const remoteUsername =
+          typeof data.username === 'string' && data.username.trim() ? data.username.trim() : null;
 
-  const run = (async (): Promise<User> => {
-    const userDocPath = `users/${fbUser.uid}`;
-    const userRef = doc(db, 'users', fbUser.uid);
+        setUser((prev) => {
+          if (!prev || prev.id !== userId) return prev;
+          const nextName = remoteName ?? prev.name;
+          const nextUsername = remoteUsername ?? prev.username;
+          if (
+            prev.role === remoteRole &&
+            prev.name === nextName &&
+            prev.username === nextUsername
+          ) {
+            return prev;
+          }
+          const updated: User = {
+            ...prev,
+            name: nextName,
+            username: nextUsername,
+            role: remoteRole,
+          };
+          saveStoredStudent(updated);
+          return updated;
+        });
+      },
+      (error) => {
+        console.error('Failed to sync user role from Firestore:', error);
+      },
+    );
+
+    return unsubscribe;
+  }, [userId]);
+
+  const enterPortal = async (name: string, username: string): Promise<User> => {
+    const existing = readStoredStudent();
+    const id = existing?.id || generateStudentId();
+    const cleanName = name.trim().slice(0, 100);
+    const cleanUsername = username.trim().replace(/^@+/, '').replace(/\s+/g, '_').slice(0, 50);
+
+    const userPath = `users/${id}`;
+    const userRef = doc(db, 'users', id);
 
     let snap;
     try {
       snap = await getDoc(userRef);
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, userDocPath);
+      handleFirestoreError(error, OperationType.GET, userPath);
     }
 
-    const fallbackName = (overrideName || fbUser.displayName || fbUser.email?.split('@')[0] || 'Member')
-      .trim()
-      .slice(0, 100);
-    const fallbackUsername = sanitizeUsername(
-      overrideUsername || fbUser.email?.split('@')[0] || fbUser.uid.slice(0, 8),
-    );
-
-    let name = fallbackName;
-    let username = fallbackUsername;
-    let role = 'STUDENT';
+    let role: 'STUDENT' | 'ADMIN' = 'STUDENT';
 
     if (!snap.exists()) {
       try {
         await setDoc(userRef, {
-          uid: fbUser.uid,
-          name: fallbackName,
-          username: fallbackUsername,
+          uid: id,
+          name: cleanName,
+          username: cleanUsername,
           role: 'STUDENT',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, userDocPath);
-      }
-
-      const privatePath = `users/${fbUser.uid}/private/info`;
-      try {
-        await setDoc(doc(db, 'users', fbUser.uid, 'private', 'info'), {
-          uid: fbUser.uid,
-          email: (fbUser.email || '').slice(0, 200),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, privatePath);
+        handleFirestoreError(error, OperationType.CREATE, userPath);
       }
     } else {
       const data = snap.data();
-      name = typeof data.name === 'string' && data.name ? data.name : fallbackName;
-      username = typeof data.username === 'string' && data.username ? data.username : fallbackUsername;
-      role = typeof data.role === 'string' && data.role ? data.role : 'STUDENT';
-    }
-
-    let isAdmin =
-      fbUser.emailVerified &&
-      fbUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
-    if (!isAdmin) {
+      role = data.role === 'ADMIN' ? 'ADMIN' : 'STUDENT';
       try {
-        const adminSnap = await getDoc(doc(db, 'admins', fbUser.uid));
-        isAdmin = adminSnap.exists();
-      } catch {
-        isAdmin = false;
-      }
-    }
-
-    return {
-      id: fbUser.uid,
-      name,
-      username,
-      email: fbUser.email || '',
-      role: isAdmin ? 'ADMIN' : role,
-    };
-  })().finally(() => {
-    syncInFlight.delete(fbUser.uid);
-  });
-
-  syncInFlight.set(fbUser.uid, run);
-  return run;
-}
-
-export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const authActionActiveRef = useRef(false);
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (authActionActiveRef.current) {
-        return;
-      }
-
-      if (!fbUser || fbUser.isAnonymous) {
-        setUser(null);
-        setToken(null);
-        setIsLoading(false);
-        return;
-      }
-
-      try {
-        const [idToken, profile] = await Promise.all([
-          fbUser.getIdToken(),
-          syncUserProfile(fbUser),
-        ]);
-        setToken(idToken);
-        setUser(profile);
+        await updateDoc(userRef, {
+          name: cleanName,
+          username: cleanUsername,
+          updatedAt: serverTimestamp(),
+        });
       } catch (error) {
-        console.error('Failed to initialize authenticated user:', error);
-        setUser(null);
-        setToken(null);
-      } finally {
-        setIsLoading(false);
+        handleFirestoreError(error, OperationType.UPDATE, userPath);
       }
-    });
-
-    return unsubscribe;
-  }, []);
-
-  const login = (newToken: string, newUser: User) => {
-    setToken(newToken);
-    setUser(newUser);
-  };
-
-  const loginWithGoogle = async (): Promise<User> => {
-    authActionActiveRef.current = true;
-    try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      const [idToken, profile] = await Promise.all([
-        cred.user.getIdToken(),
-        syncUserProfile(cred.user),
-      ]);
-      setToken(idToken);
-      setUser(profile);
-      return profile;
-    } finally {
-      authActionActiveRef.current = false;
     }
+
+    const profile: User = {
+      id,
+      name: cleanName,
+      username: cleanUsername,
+      role,
+    };
+
+    saveStoredStudent(profile);
+    setUser(profile);
+    return profile;
   };
 
-  const loginWithEmail = async (email: string, password: string): Promise<User> => {
-    authActionActiveRef.current = true;
+  const clearStudent = () => {
     try {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      const [idToken, profile] = await Promise.all([
-        cred.user.getIdToken(),
-        syncUserProfile(cred.user),
-      ]);
-      setToken(idToken);
-      setUser(profile);
-      return profile;
-    } finally {
-      authActionActiveRef.current = false;
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
     }
-  };
-
-  const registerWithEmail = async (params: {
-    email: string;
-    username: string;
-    name: string;
-    password: string;
-  }): Promise<{ verified: boolean }> => {
-    authActionActiveRef.current = true;
-    try {
-      const cred = await createUserWithEmailAndPassword(
-        auth,
-        params.email.trim(),
-        params.password,
-      );
-      await updateProfile(cred.user, { displayName: params.name.trim().slice(0, 100) });
-
-      const [idToken, profile] = await Promise.all([
-        cred.user.getIdToken(),
-        syncUserProfile(cred.user, params.name, params.username),
-      ]);
-      setToken(idToken);
-      setUser(profile);
-      return { verified: true };
-    } finally {
-      authActionActiveRef.current = false;
-    }
-  };
-
-  const sendResetEmail = async (email: string): Promise<void> => {
-    await sendPasswordResetEmail(auth, email.trim());
-  };
-
-  const logout = async () => {
-    await signOut(auth);
-    setToken(null);
     setUser(null);
   };
 
@@ -260,14 +181,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
-        token,
-        login,
-        loginWithGoogle,
-        loginWithEmail,
-        registerWithEmail,
-        sendResetEmail,
-        logout,
-        isLoading,
+        enterPortal,
+        clearStudent,
+        isLoading: false,
       }}
     >
       {children}

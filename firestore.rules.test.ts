@@ -5,11 +5,11 @@
 
 export const DIRTY_DOZEN_CASES = [
   {
-    name: '1. Privilege Escalation on User Create',
-    path: '/users/userA',
+    name: '1. Privilege Escalation on Member Create',
+    path: '/members/stuA',
     operation: 'create',
-    auth: { uid: 'userA', email: 'student@example.com', email_verified: true },
-    payload: { uid: 'userA', name: 'Attacker', username: 'atk', role: 'ADMIN' },
+    auth: null,
+    payload: { userId: 'stuA', name: 'Attacker', regNo: 'REG001', course: 'CS', role: 'Chair-Person', visibility: 'community' },
     expected: 'PERMISSION_DENIED',
   },
   {

@@ -38,6 +38,14 @@ service cloud.firestore {
       );
     }
 
+    function isAdminUserId(uid) {
+      return isValidId(uid) && (
+        (exists(/databases/$(database)/documents/users/$(uid)) &&
+         get(/databases/$(database)/documents/users/$(uid)).data.role == 'ADMIN') ||
+        exists(/databases/$(database)/documents/admins/$(uid))
+      );
+    }
+
     // 3. Entity Validation Blueprints
     function isValidUserPublic(data) {
       return data.keys().hasAll(['uid', 'name', 'username', 'role', 'createdAt', 'updatedAt'])
@@ -61,13 +69,14 @@ service cloud.firestore {
 
     function isValidMember(data) {
       return data.keys().hasAll(['userId', 'name', 'regNo', 'course', 'role', 'visibility', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'name', 'regNo', 'course', 'role', 'visibility', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'name', 'regNo', 'course', 'role', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'])
         && isValidId(data.userId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.regNo is string && data.regNo.size() >= 3 && data.regNo.size() <= 50
         && data.course is string && data.course.size() >= 2 && data.course.size() <= 100
         && data.role is string && data.role in ['Member', 'Treasurer', 'Secretary', 'Chair-Person', 'Organizer', 'Chair-Lady']
         && data.visibility == 'community'
+        && (!('updatedBy' in data) || isValidId(data.updatedBy))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -128,7 +137,7 @@ service cloud.firestore {
           'realName', 'nickname', 'firstBorn', 'lastBorn', 'mostHandsome',
           'mostBeautiful', 'sharpGirl', 'sharpBoy', 'lifeOfTheParty', 'theSponsor',
           'bestChineseSpeakers', 'bestMoment', 'worstMoment', 'mostChaotic',
-          'treasurersNightmare', 'updatedAt'
+          'treasurersNightmare', 'updatedBy', 'updatedAt'
         ])
         && isOptionalShortText(data, 'realName')
         && isOptionalShortText(data, 'nickname')
@@ -145,6 +154,7 @@ service cloud.firestore {
         && isOptionalShortText(data, 'treasurersNightmare')
         && isOptionalLongText(data, 'bestMoment')
         && isOptionalLongText(data, 'worstMoment')
+        && (!('updatedBy' in data) || isValidId(data.updatedBy))
         && data.updatedAt is timestamp;
     }
 
@@ -157,17 +167,15 @@ service cloud.firestore {
 
     // 4. Collection Rules
     match /users/{userId} {
-      allow get: if isValidId(userId) && isAuthenticatedUser();
+      allow get: if isValidId(userId);
       allow list: if isAdmin();
       allow create: if isValidId(userId)
-        && isOwner(userId)
         && isValidUserPublic(incoming())
         && incoming().uid == userId
         && incoming().role == 'STUDENT'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId)
-        && isAuthenticatedUser()
         && isValidUserPublic(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -175,8 +183,7 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            isOwner(userId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'updatedAt'])
             && incoming().role == existing().role
           )
         );
@@ -208,28 +215,28 @@ service cloud.firestore {
     }
 
     match /members/{memberId} {
-      allow get: if isValidId(memberId) && isAuthenticatedUser();
-      allow list: if isAuthenticatedUser() && existing().visibility == 'community';
+      allow get: if isValidId(memberId) && existing().visibility == 'community';
+      allow list: if existing().visibility == 'community';
       allow create: if isValidId(memberId)
-        && isOwner(memberId)
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && isValidMember(incoming())
         && incoming().userId == memberId
         && incoming().role == 'Member'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(memberId)
-        && isAuthenticatedUser()
         && isValidMember(incoming())
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'regNo', 'course', 'role', 'updatedAt'])) ||
           (
-            isOwner(memberId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'regNo', 'course', 'updatedAt'])
+            (isAdmin() || ('updatedBy' in incoming() && isAdminUserId(incoming().updatedBy)))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'regNo', 'course', 'role', 'updatedBy', 'updatedAt'])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'regNo', 'course', 'updatedAt'])
             && incoming().role == existing().role
+            && (!('updatedBy' in incoming()) || ('updatedBy' in existing() && incoming().updatedBy == existing().updatedBy))
           )
         );
       allow delete: if isValidId(memberId) && isAdmin();
@@ -260,70 +267,65 @@ service cloud.firestore {
     }
 
     match /media/{mediaId} {
-      allow get: if isValidId(mediaId) && isAuthenticatedUser();
-      allow list: if isAuthenticatedUser() && existing().visibility == 'community';
+      allow get: if isValidId(mediaId) && existing().visibility == 'community';
+      allow list: if existing().visibility == 'community';
       allow create: if isValidId(mediaId)
-        && isAdmin()
         && isValidMedia(incoming())
-        && incoming().userId == request.auth.uid
+        && (isAdmin() || isAdminUserId(incoming().userId))
         && incoming().createdAt == request.time;
       allow update: if isValidId(mediaId)
-        && isAdmin()
         && isValidMedia(incoming())
+        && (isAdmin() || isAdminUserId(incoming().userId))
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['title']);
-      allow delete: if isValidId(mediaId) && isAdmin();
+      allow delete: if isValidId(mediaId) && (isAdmin() || isAdminUserId(existing().userId));
     }
 
     match /messages/{messageId} {
-      allow get: if isValidId(messageId) && isAuthenticatedUser();
-      allow list: if isAuthenticatedUser() && existing().visibility == 'community';
+      allow get: if isValidId(messageId) && existing().visibility == 'community';
+      allow list: if existing().visibility == 'community';
       allow create: if isValidId(messageId)
-        && isAuthenticatedUser()
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && isValidMessage(incoming())
-        && incoming().userId == request.auth.uid
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(messageId) && (isAdmin() || (isAuthenticatedUser() && existing().userId == request.auth.uid));
     }
 
     match /notifications/{notificationId} {
-      allow get: if isValidId(notificationId) && isAuthenticatedUser();
-      allow list: if isAuthenticatedUser() && existing().visibility == 'community';
+      allow get: if isValidId(notificationId) && existing().visibility == 'community';
+      allow list: if existing().visibility == 'community';
       allow create: if isValidId(notificationId)
-        && isAdmin()
         && isValidNotification(incoming())
-        && incoming().createdBy == request.auth.uid
+        && (isAdmin() || isAdminUserId(incoming().createdBy))
         && incoming().createdAt == request.time;
       allow update: if isValidId(notificationId)
-        && isAdmin()
         && isValidNotification(incoming())
+        && (isAdmin() || isAdminUserId(incoming().createdBy))
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message']);
-      allow delete: if isValidId(notificationId) && isAdmin();
+      allow delete: if isValidId(notificationId) && (isAdmin() || isAdminUserId(existing().createdBy));
     }
 
     match /associationProfile/{profileId} {
-      allow get: if isValidId(profileId) && profileId == 'main-profile' && isAuthenticatedUser();
+      allow get: if isValidId(profileId) && profileId == 'main-profile';
       allow list: if false;
       allow create: if isValidId(profileId)
         && profileId == 'main-profile'
-        && isAdmin()
         && isValidAssociationProfile(incoming())
+        && (isAdmin() || ('updatedBy' in incoming() && isAdminUserId(incoming().updatedBy)))
         && incoming().updatedAt == request.time;
       allow update: if isValidId(profileId)
         && profileId == 'main-profile'
-        && isAdmin()
         && isValidAssociationProfile(incoming())
+        && (isAdmin() || ('updatedBy' in incoming() && isAdminUserId(incoming().updatedBy)))
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'realName', 'nickname', 'firstBorn', 'lastBorn', 'mostHandsome',
           'mostBeautiful', 'sharpGirl', 'sharpBoy', 'lifeOfTheParty', 'theSponsor',
           'bestChineseSpeakers', 'bestMoment', 'worstMoment', 'mostChaotic',
-          'treasurersNightmare', 'updatedAt'
+          'treasurersNightmare', 'updatedBy', 'updatedAt'
         ]);
       allow delete: if false;
     }
